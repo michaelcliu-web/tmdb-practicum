@@ -2,7 +2,35 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from enum import Enum
+
+
+class IssueCode(str, Enum):
+    """Every edge case the program reports. Stable codes, so scripts can check for them."""
+
+    # Warnings: results were produced, but with a caveat
+    FALLBACK_USED = "FALLBACK_USED"  # rule 2: lower-vote movies added to fill the top list
+    FEWER_THAN_TOP_N = "FEWER_THAN_TOP_N"  # rule 3: fewer than TOP_N rated movies exist
+    NO_RATED_MOVIES = "NO_RATED_MOVIES"  # rule 4: the year has no rated movies at all
+    # Errors: no results could be produced
+    INVALID_YEAR = "INVALID_YEAR"
+    AUTH_FAILED = "AUTH_FAILED"
+    API_ERROR = "API_ERROR"
+
+
+class Severity(str, Enum):
+    WARNING = "warning"
+    ERROR = "error"
+
+
+@dataclass(frozen=True)
+class Issue:
+    """One edge case, as data, so it can be saved alongside the CSVs (not just logged)."""
+
+    code: IssueCode
+    severity: Severity
+    message: str
 
 
 @dataclass(frozen=True)
@@ -36,3 +64,18 @@ class Movie:
             genre_ids=tuple(data.get("genre_ids") or ()),
             original_language=data.get("original_language") or "",
         )
+
+
+@dataclass(frozen=True)
+class PoolResult:
+    """The candidate pool plus everything needed to explain how it was built."""
+
+    year: int
+    movies: list[Movie]
+    min_votes: int
+    qualified_count: int  # movies that met min_votes before any fallback
+    issues: list[Issue] = field(default_factory=list)
+
+    @property
+    def fallback_count(self) -> int:
+        return sum(m.below_vote_floor for m in self.movies)

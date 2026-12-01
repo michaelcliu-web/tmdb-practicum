@@ -3,12 +3,16 @@
 Ranking happens later, in Python. This module only decides *which* movies are
 worth ranking and fetches them as cheaply as possible.
 
-Rules:
+Rules (each edge case is returned as an Issue, and also logged):
   1. Fetch up to `pool_size` movies with at least `min_votes` votes, most-voted first.
   2. If fewer than `top_n` qualify, top up with the next most-voted movies that have
      at least FALLBACK_MIN_VOTES, and flag those with `below_vote_floor=True`.
-  3. If there are still fewer than `top_n`, return what exists and warn.
-  4. If there are none at all, raise NoMoviesFoundError.
+     -> FALLBACK_USED
+  3. If there are still fewer than `top_n`, return what exists.
+     -> FEWER_THAN_TOP_N
+  4. If there are none at all, return an empty pool (a valid "no results" answer,
+     not a crash). No CSVs are written; the run report explains why.
+     -> NO_RATED_MOVIES
 """
 
 from __future__ import annotations
@@ -21,7 +25,7 @@ from concurrent.futures import ThreadPoolExecutor
 from typing import Iterable, Protocol
 
 from . import config
-from .models import Movie
+from .models import Issue, IssueCode, Movie, PoolResult, Severity
 
 logger = logging.getLogger(__name__)
 
@@ -30,10 +34,6 @@ class DiscoverClient(Protocol):
     """Anything with a discover_movies method: the real TMDBClient or a test fake."""
 
     def discover_movies(self, *, year: int, page: int, min_votes: int) -> dict: ...
-
-
-class NoMoviesFoundError(Exception):
-    """The requested year has no rated movies on TMDB."""
 
 
 def validate_year(year: int) -> int:
@@ -52,39 +52,50 @@ def fetch_candidate_pool(
     min_votes: int = config.MIN_VOTES,
     top_n: int = config.TOP_N,
     max_workers: int = config.MAX_WORKERS,
-) -> list[Movie]:
+) -> PoolResult:
     """Return up to `pool_size` movies from `year`, most-voted first (see module rules)."""
+    issues: list[Issue] = []
+
     # Rule 1: the normal path
     movies = _fetch_pages(client, year, min_votes, pool_size, max_workers)
+    qualified = len(movies)
 
     # Rule 2: sparse year, so top up to top_n with lower-vote movies
-    if len(movies) < top_n and min_votes > config.FALLBACK_MIN_VOTES:
-        qualified = len(movies)
+    if qualified < top_n and min_votes > config.FALLBACK_MIN_VOTES:
         extras = _fetch_pages(client, year, config.FALLBACK_MIN_VOTES, top_n * 2, max_workers)
         already = {m.id for m in movies}
         fill = [m for m in extras if m.id not in already][: top_n - qualified]
         movies += [dataclasses.replace(m, below_vote_floor=True) for m in fill]
         if fill:
-            logger.warning(
-                "Only %d movies from %d have %d+ votes; added %d lower-vote movies "
-                "(marked below_vote_floor) to fill the top %d.",
-                qualified, year, min_votes, len(fill), top_n,
-            )
+            issues.append(_warn(
+                IssueCode.FALLBACK_USED,
+                f"Only {qualified} movies from {year} have {min_votes}+ votes; added "
+                f"{len(fill)} lower-vote movies (marked below_vote_floor) to fill the top {top_n}.",
+            ))
 
-    # Rule 4: nothing rated at all
     if not movies:
-        raise NoMoviesFoundError(
+        # Rule 4: nothing rated at all
+        issues.append(_warn(
+            IssueCode.NO_RATED_MOVIES,
             f"No rated movies first released in {year} on TMDB "
-            f"(none have even {config.FALLBACK_MIN_VOTES} vote)."
-        )
+            f"(none have even {config.FALLBACK_MIN_VOTES} vote); output will be empty.",
+        ))
+    elif len(movies) < top_n:
+        # Rule 3: still short, so use what exists
+        issues.append(_warn(
+            IssueCode.FEWER_THAN_TOP_N,
+            f"Only {len(movies)} rated movies from {year} exist on TMDB; "
+            f"the top list will have {len(movies)} instead of {top_n}.",
+        ))
 
-    # Rule 3: still short, so use what exists
-    if len(movies) < top_n:
-        logger.warning(
-            "Only %d rated movies from %d exist on TMDB; the top list will have %d instead of %d.",
-            len(movies), year, len(movies), top_n,
-        )
-    return movies
+    return PoolResult(year=year, movies=movies, min_votes=min_votes,
+                      qualified_count=qualified, issues=issues)
+
+
+def _warn(code: IssueCode, message: str) -> Issue:
+    """Record an edge case as data, and log it for whoever is watching the terminal."""
+    logger.warning(message)
+    return Issue(code=code, severity=Severity.WARNING, message=message)
 
 
 def _fetch_pages(
