@@ -59,6 +59,28 @@ Title rules (both title orders):
 - **Number-only titles** (*1917*, *300*) go last, ordered by value.
 - The CSV's `title_sort_key` column shows exactly what was compared for each row.
 
+## CSV layout: `top_movies_<year>.csv`
+
+**Long format:** one row per movie per sort order (3 × 10 = 30 rows), grouped by order,
+with `sort_order` and `position` columns.
+
+```
+sort_order,position,best_rank,title,title_sort_key,vote_count,vote_average,bayesian_score,release_date,below_vote_floor,tmdb_id
+by_votes,1,2,Oppenheimer,,13023,8.0,7.8948,2023-07-19,False,872585
+...
+by_title_ignoring_articles,9,9,The Super Mario Bros. Movie,super mario bros. movie,11369,7.581,7.506,2023-04-05,False,502356
+```
+
+Why this layout:
+- **It's a real table.** It opens directly in Excel or pandas; filter on `sort_order` to see
+  one list. The alternatives break that: three tables stacked with header lines in
+  between aren't valid CSV, and three blocks side by side need 3× the columns.
+- **It's extensible.** A fourth sort order adds rows, not columns.
+- **It's self-explanatory.** `best_rank` keeps the "best" ranking visible in every order,
+  `title_sort_key` shows what each title order compared, and `below_vote_floor` marks
+  low-vote movies that were only included to fill a sparse year.
+- **Trade-off:** each movie's details repeat three times. At 30 rows that's negligible.
+
 ## Edge cases
 
 | Situation | Behaviour | Issue code |

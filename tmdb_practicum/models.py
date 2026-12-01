@@ -17,6 +17,7 @@ class IssueCode(str, Enum):
     INVALID_YEAR = "INVALID_YEAR"
     AUTH_FAILED = "AUTH_FAILED"
     API_ERROR = "API_ERROR"
+    OUTPUT_ERROR = "OUTPUT_ERROR"  # results computed but a file couldn't be written
 
 
 class Severity(str, Enum):

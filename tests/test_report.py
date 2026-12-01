@@ -26,6 +26,7 @@ def error(code):
     ([error(IssueCode.INVALID_YEAR)], "error"),
     ([error(IssueCode.AUTH_FAILED)], "error"),
     ([error(IssueCode.API_ERROR)], "error"),
+    ([error(IssueCode.OUTPUT_ERROR)], "error"),
 ])
 def test_every_issue_maps_to_a_status(issues, expected):
     assert run_status(issues) == expected

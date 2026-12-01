@@ -19,6 +19,7 @@ from . import config
 from .models import Issue, IssueCode, PoolResult, Severity
 from .pool import fetch_candidate_pool, validate_year
 from .ranking import BayesianRanker, RankingResult
+from .csv_writer import write_top_movies
 from .report import build_report, write_report
 from .sorting import apply_sort_orders
 from .tmdb_client import TMDBAuthError, TMDBClient, TMDBError
@@ -66,8 +67,16 @@ def main(argv: list[str] | None = None) -> int:
     except TMDBError as exc:
         issues.append(_error(IssueCode.API_ERROR, exc))
 
+    output_files: list[str] = []
     if pool is not None and ranking is not None:
         _print_top(pool, ranking)
+        top = ranking.top(config.TOP_N)
+        if top:  # rule 4 (no rated movies): no CSVs, the report explains why
+            try:
+                path = write_top_movies(apply_sort_orders(top), pool.year, args.output_dir)
+                output_files.append(str(path))
+            except OSError as exc:
+                issues.append(_error(IssueCode.OUTPUT_ERROR, exc))
 
     report = build_report(
         year=args.year,
@@ -76,10 +85,14 @@ def main(argv: list[str] | None = None) -> int:
         ranking=ranking,
         api_calls=client.request_count if client else 0,
         elapsed_seconds=time.perf_counter() - started,
+        output_files=output_files,
     )
     report_path = write_report(report, args.output_dir)
 
-    print(f"\nStatus: {report['status']} | {report['api_calls']} API calls in "
+    print()
+    for path in output_files:
+        print(f"Wrote {path}")
+    print(f"Status: {report['status']} | {report['api_calls']} API calls in "
           f"{report['elapsed_seconds']:.2f}s | report: {report_path}")
     return 1 if report["status"] == "error" else 0
 
@@ -90,7 +103,7 @@ def _error(code: IssueCode, exc: Exception) -> Issue:
 
 
 def _print_top(pool: PoolResult, ranking: RankingResult) -> None:
-    """Terminal summary. The CSV writer (next step) is the real output."""
+    """Short terminal summary; the CSV holds the three sort orders."""
     note = f"; {pool.fallback_count} below the floor, marked *" if pool.fallback_count else ""
     print(f"Candidate pool for {pool.year}: {len(pool.movies)} movies "
           f"(floor {pool.min_votes} votes{note})")
@@ -104,15 +117,6 @@ def _print_top(pool: PoolResult, ranking: RankingResult) -> None:
         flag = "  * below vote floor" if r.movie.below_vote_floor else ""
         print(f"  {r.rank:>3}  {r.score:>5.2f}  {r.movie.vote_average:>4.1f}  "
               f"{r.movie.vote_count:>6}  {r.movie.title}{flag}")
-
-    current = None
-    for row in apply_sort_orders(ranking.top(config.TOP_N)):
-        if row.sort_order != current:
-            current = row.sort_order
-            print(f"\n  {current}:")
-        movie = row.ranked_movie.movie
-        detail = f"key: {row.title_sort_key}" if row.title_sort_key else f"{movie.vote_count} votes"
-        print(f"    {row.position:>2}. {movie.title:<45} ({detail})")
 
 
 if __name__ == "__main__":
