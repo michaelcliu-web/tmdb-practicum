@@ -18,6 +18,7 @@ from pathlib import Path
 from . import config
 from .models import Issue, IssueCode, PoolResult, Severity
 from .pool import fetch_candidate_pool, validate_year
+from .ranking import BayesianRanker, RankingResult
 from .report import build_report, write_report
 from .tmdb_client import TMDBAuthError, TMDBClient, TMDBError
 
@@ -43,9 +44,11 @@ def main(argv: list[str] | None = None) -> int:
     logging.basicConfig(level=logging.DEBUG if args.verbose else logging.INFO,
                         format="%(levelname)s: %(message)s")
     started = time.perf_counter()
+    ranker = BayesianRanker()  # outside the try: a bad config value is a bug, not an Issue
 
     client: TMDBClient | None = None
     pool: PoolResult | None = None
+    ranking: RankingResult | None = None
     issues: list[Issue] = []
 
     try:
@@ -54,6 +57,7 @@ def main(argv: list[str] | None = None) -> int:
         pool = fetch_candidate_pool(client, year, pool_size=args.pool_size,
                                     min_votes=args.min_votes)
         issues += pool.issues
+        ranking = ranker.rank(pool.movies)
     except ValueError as exc:
         issues.append(_error(IssueCode.INVALID_YEAR, exc))
     except TMDBAuthError as exc:  # before TMDBError, since it is a subclass
@@ -61,13 +65,14 @@ def main(argv: list[str] | None = None) -> int:
     except TMDBError as exc:
         issues.append(_error(IssueCode.API_ERROR, exc))
 
-    if pool is not None:
-        _print_pool(pool)
+    if pool is not None and ranking is not None:
+        _print_top(pool, ranking)
 
     report = build_report(
         year=args.year,
         issues=issues,
         pool=pool,
+        ranking=ranking,
         api_calls=client.request_count if client else 0,
         elapsed_seconds=time.perf_counter() - started,
     )
@@ -83,23 +88,21 @@ def _error(code: IssueCode, exc: Exception) -> Issue:
     return Issue(code=code, severity=Severity.ERROR, message=str(exc))
 
 
-def _print_pool(pool: PoolResult) -> None:
-    """Temporary output until ranking and CSV writing exist (steps 2+)."""
+def _print_top(pool: PoolResult, ranking: RankingResult) -> None:
+    """Terminal summary. The CSV writer (next step) is the real output."""
     note = f"; {pool.fallback_count} below the floor, marked *" if pool.fallback_count else ""
     print(f"Candidate pool for {pool.year}: {len(pool.movies)} movies "
-          f"(most-voted first, floor {pool.min_votes} votes{note})\n")
-    if not pool.movies:
+          f"(floor {pool.min_votes} votes{note})")
+    if not ranking.ranked:
         return
-
-    def row(i, movie):
-        flag = "  * below vote floor" if movie.below_vote_floor else ""
-        return f"  {i:>3}  {movie.vote_count:>6}  {movie.vote_average:>4.1f}  {movie.title}{flag}"
-
-    print(f"  {'#':>3}  {'votes':>6}  {'avg':>4}  title")
-    for i, movie in enumerate(pool.movies[:15], 1):
-        print(row(i, movie))
-    if len(pool.movies) > 15:
-        print("  ...\n" + row(len(pool.movies), pool.movies[-1]))
+    p = ranking.parameters
+    print(f"Ranking: {ranking.method}, C={p['C']:.2f} (mean rating), "
+          f"m={p['m']:.0f} (p{p['prior_percentile']:g} of vote counts)\n")
+    print(f"  {'#':>3}  {'score':>5}  {'avg':>4}  {'votes':>6}  title")
+    for r in ranking.top(config.TOP_N):
+        flag = "  * below vote floor" if r.movie.below_vote_floor else ""
+        print(f"  {r.rank:>3}  {r.score:>5.2f}  {r.movie.vote_average:>4.1f}  "
+              f"{r.movie.vote_count:>6}  {r.movie.title}{flag}")
 
 
 if __name__ == "__main__":

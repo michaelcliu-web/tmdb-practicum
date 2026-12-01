@@ -14,6 +14,7 @@ from pathlib import Path
 
 from . import config
 from .models import Issue, IssueCode, PoolResult, Severity
+from .ranking import RankingResult
 
 
 def run_status(issues: list[Issue]) -> str:
@@ -32,6 +33,7 @@ def build_report(
     year: int,
     issues: list[Issue],
     pool: PoolResult | None = None,
+    ranking: RankingResult | None = None,
     api_calls: int = 0,
     elapsed_seconds: float = 0.0,
     output_files: list[str] | None = None,
@@ -60,6 +62,9 @@ def build_report(
             "met_min_votes": pool.qualified_count,
             "below_vote_floor": pool.fallback_count,
         }
+    if ranking is not None and ranking.ranked:
+        # C and m make every score reproducible by hand, even after TMDB data drifts
+        report["ranking"] = {"method": ranking.method, **ranking.parameters}
     return report
 
 

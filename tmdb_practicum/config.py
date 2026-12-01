@@ -20,6 +20,13 @@ MIN_VOTES = 50  # drop movies with too few votes to judge
 FALLBACK_MIN_VOTES = 1
 POOL_SORT = "vote_count.desc"  # most-voted first; unlike popularity, not biased toward current hype
 
+# --- Ranking: what "best" means (step 2) ---
+# Bayesian average: every movie starts with m imaginary votes at the pool's mean
+# rating C; its real votes pull it away from there. m is this percentile of the
+# pool's vote counts (50 = median), so the bar adapts to each year's voting levels
+# (2023 median ~1,329 votes, 1950 ~93). Raise it for a stricter ranking.
+BAYES_PRIOR_PERCENTILE = 50
+
 # --- Output ---
 TOP_N = 10
 
