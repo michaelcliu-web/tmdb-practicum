@@ -1,14 +1,15 @@
 """Step 3: for each top movie, find similar movies, using our own definition of
 "similar" (TMDB's similar/recommendations endpoints are not used).
 
-Phase A, gather (parallel, cached, ~300 API calls):
+Phase A, gather (parallel, cached, ~560 API calls):
   1. Details (genres, keywords, top cast, directors) for each top movie.
   2. How common each of their keywords is across TMDB, for IDF weights.
   3. Per source, two discover searches across all years:
        - its SEARCH_KEYWORDS rarest keywords that other movies share (any of them)
-       - all of its genres
-  4. Cheap pre-score on the list results; keep SHORTLIST_SIZE per source.
-  5. Details for every shortlisted candidate.
+       - all of its genres (any of them, if that finds too few)
+  4. Merge each source's results into its candidates (no source, no top movies).
+  5. Details for every candidate. All are compared: a cheap pre-score shortlist was
+     tried and changed 20 of 30 picks for 2023 (it missed sequels) to save ~6 seconds.
 Phase B, score (pure Python):
   6. Weighted sum of feature scores (FEATURES registry, SIMILARITY_WEIGHTS).
   7. Keep the top SIMILAR_PER_MOVIE per source.
@@ -22,7 +23,7 @@ from dataclasses import dataclass, field
 from typing import Callable, Mapping, Protocol, Sequence
 
 from . import config
-from .models import Issue, IssueCode, Movie, MovieDetails, Severity
+from .models import Issue, IssueCode, MovieDetails, Severity
 from .parallel import parallel_map
 from .ranking import RankedMovie
 
@@ -173,37 +174,13 @@ def score_pair(source: MovieDetails, candidate: MovieDetails, ctx: ScoringContex
 
 # ----- Candidates and pre-score -----
 
-@dataclass(frozen=True)
-class Candidate:
-    movie: Movie  # list data only: no keywords or cast yet
-    keyword_hit: bool  # came from the rare-keyword search, so shares at least one
-    pre_score: float
+def candidate_ids(search_results: Sequence[dict], exclude_ids: set[int]) -> list[int]:
+    """IDs from a source's searches, deduplicated, minus excluded movies, sorted.
 
-
-def pre_score(source_genres: set[int], movie: Movie, keyword_hit: bool,
-              bonus: float = config.KEYWORD_HIT_BONUS) -> float:
-    """Cheap ranking using only list data, to decide who gets a details call."""
-    return (bonus if keyword_hit else 0.0) + jaccard(source_genres, set(movie.genre_ids))
-
-
-def shortlist(source: MovieDetails, keyword_results: list[dict], genre_results: list[dict],
-              exclude_ids: set[int], size: int) -> list[Candidate]:
-    """Merge both searches, drop excluded movies, keep the best `size` by pre-score.
-
-    Order: keyword matches first (bonus), then genre overlap, then more votes
-    (fuller data), then id, so results are the same every run.
+    Every candidate gets a full comparison. At most 20 results per search, so at
+    most 60 per source (keywords, all genres, any genre).
     """
-    keyword_ids_found = {m["id"] for m in keyword_results}
-    movies: dict[int, Movie] = {}
-    for item in keyword_results + genre_results:
-        if item["id"] not in exclude_ids:
-            movies.setdefault(item["id"], Movie.from_tmdb(item))
-    genres = _ids(source.genres)
-    candidates = [Candidate(m, m.id in keyword_ids_found,
-                            pre_score(genres, m, m.id in keyword_ids_found))
-                  for m in movies.values()]
-    candidates.sort(key=lambda c: (-c.pre_score, not c.keyword_hit, -c.movie.vote_count, c.movie.id))
-    return candidates[:size]
+    return sorted({m["id"] for m in search_results} - exclude_ids)
 
 
 # ----- The pipeline -----
@@ -214,7 +191,6 @@ def find_similar_movies(
     *,
     weights: Mapping[str, float] = config.SIMILARITY_WEIGHTS,
     per_movie: int = config.SIMILAR_PER_MOVIE,
-    shortlist_size: int = config.SHORTLIST_SIZE,
     search_keywords: int = config.SEARCH_KEYWORDS,
     min_keyword_movies: int = config.MIN_KEYWORD_MOVIES,
     min_votes: int = config.CANDIDATE_MIN_VOTES,
@@ -226,7 +202,7 @@ def find_similar_movies(
     ignored = frozenset(k.casefold() for k in ignored_keywords)
     parameters = {
         "weights": {k: round(v, 4) for k, v in weights.items()},
-        "per_movie": per_movie, "shortlist_size": shortlist_size,
+        "per_movie": per_movie,
         "search_keywords": search_keywords, "min_keyword_movies": min_keyword_movies,
         "candidate_min_votes": min_votes,
         "ignored_keywords": sorted(ignored), "year_window": year_window,
@@ -249,6 +225,9 @@ def find_similar_movies(
     unshareable = frozenset(k for k, df in doc_counts.items() if df < min_keyword_movies)
     parameters["idf_universe"] = total_movies
 
+    # Never the source itself or another top movie: results must be new
+    exclude = {r.movie.id for r in top}
+
     # 3. Searches: rarest shareable keywords (any of them) and all genres
     def search(source: MovieDetails):
         shareable = keyword_ids(source, ignored) - unshareable
@@ -258,33 +237,45 @@ def find_similar_movies(
         genre_ids = [g for g, _ in source.genres]
         by_genre = client.discover_by_features(
             with_genres=",".join(map(str, genre_ids)), min_votes=min_votes)["results"] if genre_ids else []
-        return rare, by_keyword, by_genre
+        # Fallback: too few candidates (no shared keywords and an unusual genre mix), so
+        # relax "all genres" to "any genre". The genre score then shows the partial overlap.
+        found = {m["id"] for m in by_keyword + by_genre} - exclude
+        relaxed = len(found) < per_movie and len(genre_ids) > 1
+        if relaxed:
+            by_genre = by_genre + client.discover_by_features(
+                with_genres="|".join(map(str, genre_ids)), min_votes=min_votes)["results"]
+        return rare, by_keyword, by_genre, relaxed
 
     searches = pmap(search, sources)
 
-    # 4. Shortlists (never the source itself or another top movie: results must be new)
-    exclude = {r.movie.id for r in top}
-    shortlists = []
-    for source, (rare, by_keyword, by_genre) in zip(sources, searches):
+    # 4. Each source's candidates
+    candidates_by_source: list[list[int]] = []
+    relaxed_titles = []
+    for source, (rare, by_keyword, by_genre, relaxed) in zip(sources, searches):
+        if relaxed:
+            relaxed_titles.append(source.title)
+            logger.info("'%s': too few matches on all genres; searched any genre instead.",
+                        source.title)
         if not rare:
             issues.append(_warn(IssueCode.NO_KEYWORDS,
                                 f"'{source.title}' has no keywords shared with other movies; "
                                 f"similar movies are found by genre and scored on genres, cast, "
                                 f"director and year."))
-        shortlists.append(shortlist(source, by_keyword, by_genre, exclude, shortlist_size))
+        candidates_by_source.append(candidate_ids(by_keyword + by_genre, exclude))
+    parameters["relaxed_genre_search"] = relaxed_titles
 
-    # 5. Details for every shortlisted candidate (deduplicated; cached in the client)
-    candidate_ids = sorted({c.movie.id for sl in shortlists for c in sl})
-    details = dict(zip(candidate_ids, pmap(client.get_movie_details, candidate_ids)))
-    parameters["candidates_compared"] = len(candidate_ids)
+    # 5. Details for every candidate (deduplicated across sources; cached in the client)
+    all_ids = sorted({i for ids in candidates_by_source for i in ids})
+    details = dict(zip(all_ids, pmap(client.get_movie_details, all_ids)))
+    parameters["candidates_compared"] = len(all_ids)
 
     # 6-7. Score and keep the best per source
     ctx = ScoringContext(idf, ignored, year_window, unshareable)
     results: list[SimilarMovie] = []
-    for ranked, source, sl in zip(top, sources, shortlists):
+    for ranked, source, ids in zip(top, sources, candidates_by_source):
         scored = []
-        for c in sl:
-            movie = details[c.movie.id]
+        for movie_id in ids:
+            movie = details[movie_id]
             total, components, shared = score_pair(source, movie, ctx, weights)
             scored.append((total, movie, components, shared))
         scored.sort(key=lambda s: (-s[0], -s[1].vote_count, s[1].id))

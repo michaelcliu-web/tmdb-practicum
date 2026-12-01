@@ -11,11 +11,10 @@ from tmdb_practicum.similarity import (
     FEATURES,
     ScoringContext,
     build_idf,
+    candidate_ids,
     find_similar_movies,
     jaccard,
     keyword_coverage,
-    pre_score,
-    shortlist,
     validate_weights,
     year_closeness,
 )
@@ -96,22 +95,23 @@ def test_every_feature_scores_between_0_and_1():
         assert 0.0 <= feature.score(a, b, CTX) <= 1.0
 
 
-# ----- shortlist -----
+# ----- candidates -----
 
-def test_keyword_match_with_other_genres_beats_genre_only_match():
-    source = details(1, genres=(DRAMA, HISTORY, WAR))
-    documentary = summary(10, genres=(DOC,))                   # shares a rare keyword only
-    same_genres = summary(11, genres=(DRAMA, HISTORY, WAR))    # shares genres only
-    picked = shortlist(source, [documentary], [same_genres], exclude_ids={1}, size=1)
-    assert picked[0].movie.id == 10
-    assert pre_score({DRAMA}, Movie.from_tmdb(documentary), keyword_hit=True) == 1.0
+def test_candidates_exclude_source_and_top_movies_and_dedupe():
+    results = [summary(1), summary(2), summary(4), summary(3), summary(3)]
+    assert candidate_ids(results, exclude_ids={1, 2}) == [3, 4]
 
 
-def test_shortlist_excludes_source_and_top_movies_and_dedupes():
-    source = details(1, genres=(DRAMA,))
-    results = [summary(1), summary(2), summary(3, (DRAMA,)), summary(3, (DRAMA,))]
-    picked = shortlist(source, results, results, exclude_ids={1, 2}, size=10)
-    assert [c.movie.id for c in picked] == [3]
+def test_genre_only_match_is_still_compared_and_can_win():
+    # The old pre-score shortlist dropped this case: a sequel found only by genre lost
+    # its spot to weaker keyword matches. Now every candidate is fully scored.
+    source = details(1, "Vol. 3", 2023, (DRAMA, WAR), (100,), (7, 8), (9,))
+    sequel = details(2, "Vol. 1", 2014, (DRAMA, WAR), (), (7, 8), (9,))     # no shared keyword
+    weak = [details(10 + i, f"Weak {i}", 1990, (DOC,), (100,)) for i in range(15)]
+    client = FakeClient([source, sequel, *weak], {100: 30})
+    result = find_similar_movies([ranked(source, 1)], client, per_movie=1, max_workers=1)
+    assert result.results[0].movie.title == "Vol. 1"
+    assert result.parameters["candidates_compared"] == 16
 
 
 # ----- full pipeline with a fake client -----
@@ -136,7 +136,10 @@ class FakeClient:
         if with_keywords:
             wanted = {int(k) for k in with_keywords.split("|")}
             hits = [m for m in self.movies.values() if wanted & {k for k, _ in m.keywords}]
-        else:
+        elif "|" in with_genres:  # any genre
+            wanted = {int(g) for g in with_genres.split("|")}
+            hits = [m for m in self.movies.values() if wanted & {g for g, _ in m.genres}]
+        else:  # all genres
             wanted = {int(g) for g in with_genres.split(",")}
             hits = [m for m in self.movies.values() if wanted <= {g for g, _ in m.genres}]
         return {"results": [summary(m.id, [g for g, _ in m.genres], m.vote_count) for m in hits]}
@@ -200,6 +203,26 @@ def test_source_without_keywords_is_reported_and_still_searched_by_genre():
     result = find_similar_movies([ranked(no_kw, 1)], client, per_movie=2, max_workers=1)
     assert IssueCode.NO_KEYWORDS in [i.code for i in result.issues]
     assert {r.movie.title for r in result.results} == {"Dunkirk", "The Imitation Game"}
+
+
+def test_unusual_genre_mix_without_keywords_falls_back_to_any_genre():
+    odd = details(5, "Odd Film", 2023, (DOC, WAR, COMEDY))     # no other movie has all three
+    war_doc = details(30, "War Doc", 2010, (DOC, WAR))
+    comedy = details(31, "A Comedy", 2015, (COMEDY,))
+    drama = details(32, "Unrelated Drama", 2015, (DRAMA,))
+    client = FakeClient([odd, war_doc, comedy, drama], {})
+    result = find_similar_movies([ranked(odd, 1)], client, per_movie=3, max_workers=1)
+
+    assert [r.movie.title for r in result.results] == ["War Doc", "A Comedy"]  # 2 of 3 genres first
+    assert ("|" in client.searches[-1][1])                                     # relaxed search ran
+    assert result.parameters["relaxed_genre_search"] == ["Odd Film"]
+    assert IssueCode.FEWER_SIMILAR_THAN_K in [i.code for i in result.issues]   # still honest: only 2
+
+
+def test_no_fallback_when_enough_candidates():
+    client, result = run(per_movie=1)
+    assert not any(g and "|" in g for _, g in client.searches)
+    assert result.parameters["relaxed_genre_search"] == []
 
 
 def test_results_explain_themselves():

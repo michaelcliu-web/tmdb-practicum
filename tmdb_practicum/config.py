@@ -57,8 +57,6 @@ SEARCH_KEYWORDS = 6  # search with each source's N rarest *shared* keywords
 # Sound of Freedom) can never be shared, so searching them finds nothing. 2 = the
 # source plus at least one other; a tag on exactly two movies is the strongest link.
 MIN_KEYWORD_MOVIES = 2
-SHORTLIST_SIZE = 12  # candidates per source that get a full (details) comparison
-KEYWORD_HIT_BONUS = 1.0  # pre-score: sharing a rare keyword beats any genre-only match
 TOP_CAST = 5  # billed actors compared
 YEAR_WINDOW = 20  # years apart at which year closeness reaches 0
 # Tags too generic, or not about the film itself, to signal similarity
