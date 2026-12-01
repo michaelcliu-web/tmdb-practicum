@@ -1,0 +1,27 @@
+"""Every tunable value in one place, so behaviour changes don't require code changes."""
+
+# --- TMDB API ---
+BASE_URL = "https://api.themoviedb.org/3"
+LANGUAGE = "en-US"  # English titles, so English article rules apply when sorting
+REQUEST_TIMEOUT_SECONDS = 15
+MAX_RETRIES = 3  # for rate limits (429), server errors (5xx) and network failures
+TMDB_PAGE_SIZE = 20  # results per discover page (fixed by TMDB)
+TMDB_MAX_PAGE = 500  # discover refuses pages beyond this
+
+# --- Concurrency ---
+MAX_WORKERS = 8  # parallel requests; well under TMDB's ~50 requests/second limit
+
+# --- Candidate pool (step 1) ---
+POOL_SIZE = 200  # rank the year's N most-voted movies
+MIN_VOTES = 50  # drop movies with too few votes to judge
+# Sparse years (mostly pre-1920) can't fill TOP_N at MIN_VOTES, so the pool is topped
+# up with the next most-voted movies that have at least this many votes. 1, not 0:
+# future years list hundreds of announced films with zero votes and no rating at all.
+FALLBACK_MIN_VOTES = 1
+POOL_SORT = "vote_count.desc"  # most-voted first; unlike popularity, not biased toward current hype
+
+# --- Output ---
+TOP_N = 10
+
+# --- Input validation ---
+MIN_YEAR = 1874  # earliest year with any film on TMDB that has 50+ votes
