@@ -20,6 +20,7 @@ from .models import Issue, IssueCode, PoolResult, Severity
 from .pool import fetch_candidate_pool, validate_year
 from .ranking import BayesianRanker, RankingResult
 from .report import build_report, write_report
+from .sorting import apply_sort_orders
 from .tmdb_client import TMDBAuthError, TMDBClient, TMDBError
 
 
@@ -103,6 +104,15 @@ def _print_top(pool: PoolResult, ranking: RankingResult) -> None:
         flag = "  * below vote floor" if r.movie.below_vote_floor else ""
         print(f"  {r.rank:>3}  {r.score:>5.2f}  {r.movie.vote_average:>4.1f}  "
               f"{r.movie.vote_count:>6}  {r.movie.title}{flag}")
+
+    current = None
+    for row in apply_sort_orders(ranking.top(config.TOP_N)):
+        if row.sort_order != current:
+            current = row.sort_order
+            print(f"\n  {current}:")
+        movie = row.ranked_movie.movie
+        detail = f"key: {row.title_sort_key}" if row.title_sort_key else f"{movie.vote_count} votes"
+        print(f"    {row.position:>2}. {movie.title:<45} ({detail})")
 
 
 if __name__ == "__main__":

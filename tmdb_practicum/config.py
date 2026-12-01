@@ -27,6 +27,16 @@ POOL_SORT = "vote_count.desc"  # most-voted first; unlike popularity, not biased
 # (2023 median ~1,329 votes, 1950 ~93). Raise it for a stricter ranking.
 BAYES_PRIOR_PERCENTILE = 50
 
+# --- Sorting by title (step 2b) ---
+# Leading articles ignored by the "by_title_ignoring_articles" order, by language.
+# To add an article: add it to a list. To add a language: add a key, then list it in
+# ACTIVE_ARTICLE_LANGUAGES. No code changes needed. Example for later:
+#   "fr": ["le", "la", "les", "l'"],
+ARTICLES = {
+    "en": ["the", "a", "an"],
+}
+ACTIVE_ARTICLE_LANGUAGES = ["en"]  # titles come from TMDB in English (LANGUAGE = en-US)
+
 # --- Output ---
 TOP_N = 10
 

@@ -39,6 +39,26 @@ status, any edge cases, the ranking parameters, API call count and timing.
    - Why not raw average: in 1950 it puts a 64-vote film at #1, above *Sunset Boulevard*
      (3,119 votes).
 
+## The three sort orders
+
+The same top 10 movies, in three orders:
+
+| Order | Sorted by | Tie-break |
+|---|---|---|
+| `by_votes` | `vote_count`, highest first ("votes" read as number of votes, not rating) | title, then ID |
+| `by_title` | full title including "A"/"The", case-insensitive | full title, then ID |
+| `by_title_ignoring_articles` | same, after removing one leading article | full title, then ID |
+
+Title rules (both title orders):
+- **Articles** come from `ARTICLES` in `config.py` (English for now: the, a, an). Adding
+  an article or a language is a data change, not a code change. Only a whole leading word
+  followed by a space is removed, so *Theory of Everything* and *A.I.* are left alone.
+- **Numbers are ignored when a title also has letters**, so *3 Idiots* sorts under I
+  and *10 Cloverfield Lane* under C. Ties fall back to the full title, so sequels stay
+  in order. This is my addition beyond the brief, for more natural alphabetical order.
+- **Number-only titles** (*1917*, *300*) go last, ordered by value.
+- The CSV's `title_sort_key` column shows exactly what was compared for each row.
+
 ## Edge cases
 
 | Situation | Behaviour | Issue code |
