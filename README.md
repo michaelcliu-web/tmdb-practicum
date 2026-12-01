@@ -81,6 +81,50 @@ Why this layout:
   low-vote movies that were only included to fill a sparse year.
 - **Trade-off:** each movie's details repeat three times. At 30 rows that's negligible.
 
+## What "similar" means: `similar_movies_<year>.csv`
+
+TMDB's similar/recommendations endpoints are not used. For each top movie, 3 similar
+movies from any year are chosen by a weighted score of what they share (each part 0–1):
+
+| Feature | How it's compared | Weight |
+|---|---|---|
+| Keywords | IDF-weighted share of the source's keywords the candidate also has: a rare tag like "atomic bomb test" counts far more than "biography" | 0.45 |
+| Genres | Jaccard overlap (shared ÷ combined) | 0.25 |
+| Cast | Jaccard overlap of the top 5 billed actors | 0.15 |
+| Director | Same director(s) | 0.10 |
+| Year | 1 for the same year, falling to 0 at 20 years apart | 0.05 |
+
+**Why this definition:** keywords capture what a film is *about*, which genres alone are
+too broad for (thousands of films are "Drama"). Weighting rare keywords stops generic tags
+from dominating. Cast and director capture "same creative team". Every part is explainable,
+and each one has its own column in the CSV with the shared items listed (e.g.
+`shared_keywords = alternate universe|superhero`), so a match can be checked by eye and
+re-weighted in a spreadsheet without rerunning.
+
+**How candidates are found** (about 340 API calls, ~9 s, parallel and cached):
+1. Fetch each top movie's details (genres, keywords, cast, director) in one bundled call.
+2. Look up how many movies (with 100+ votes) carry each of its keywords, which gives the IDF weights.
+3. Search all years for movies with any of its **6 rarest keywords that other movies share**,
+   and for movies with all of its genres.
+4. Pre-score with list data only (sharing a keyword beats any genre-only match, then genre
+   overlap, then vote count) and fetch full details for the best 12.
+5. Score those 12 and keep the top 3.
+
+Excluded: the movie itself and the other top-10 movies (the brief asks for 30 *additional*
+movies). Sequels are allowed, because they genuinely are similar. Similar movies need 100+
+votes so they're recognizable and have fuller data.
+
+**What testing on real data changed:** the first version searched with *all* of a movie's
+keywords, and the most-voted results were *The Shawshank Redemption* and *Titanic*, matched
+on generic tags like "husband wife relationship". Switching to the rarest keywords fixed that,
+but then the rarest tags (e.g. "undercover mission" on *Sound of Freedom*) turned out to be
+on no other movie at all, so searches came back empty. Now only keywords shared by at least
+one other movie are searched and scored.
+
+All weights and limits are in `config.py`. Weights are validated and normalized, so they
+don't need to add up to 1. A new feature is one entry in `similarity.FEATURES` plus a
+weight, and it gets its own CSV columns automatically.
+
 ## Edge cases
 
 | Situation | Behaviour | Issue code |
@@ -88,7 +132,10 @@ Why this layout:
 | Fewer than 10 movies have 50+ votes (mostly pre-1920) | Top up with the next most-voted movies that have 1+ vote; those rows are marked `below_vote_floor` | `FALLBACK_USED` |
 | Fewer than 10 rated movies exist at all (e.g. 1888) | Use what exists | `FEWER_THAN_TOP_N` |
 | No rated movies (e.g. 2027) | No CSVs; the run report explains | `NO_RATED_MOVIES` |
+| A top movie has no keywords that other movies share (common before 1920) | Found by genre; scored on genres, cast, director and year | `NO_KEYWORDS` |
+| Fewer than 3 similar movies found | Write what was found | `FEWER_SIMILAR_THAN_K` |
 | Invalid year, bad token, API failure | No CSVs; report written; exit code 1 | `INVALID_YEAR`, `AUTH_FAILED`, `API_ERROR` |
+| A file can't be written | Report written; exit code 1 | `OUTPUT_ERROR` |
 
 The fallback floor is 1, not 0, because future years list hundreds of announced films
 with zero votes.
@@ -105,6 +152,15 @@ with zero votes.
   and `m` so any score can be recomputed by hand.
 - **Sparse years** (mostly before 1920) may include flagged low-vote movies or fewer than
   10 results.
+- **Keywords are matched by ID, not meaning.** "atomic bomb" and "nuclear weapons" are
+  different tags, so related films tagged differently don't count as sharing them. Genres,
+  cast, director and year soften this. Unusual films whose tags few others share
+  (e.g. *Poor Things*) get weaker matches.
+- **Keyword rarity is approximate.** TMDB caps `total_results` at about 20,000, so the
+  movie total used for IDF is a lower bound. That shifts every keyword's weight by the
+  same amount on the log scale, without changing which keywords count as rarer.
+- **The shortlist can miss good matches.** Only 12 candidates per movie get a full
+  comparison, chosen with list data that says a candidate shares *a* keyword but not how many.
 
 ## Assumptions and trade-offs
 

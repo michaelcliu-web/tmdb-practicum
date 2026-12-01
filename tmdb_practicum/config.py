@@ -9,7 +9,8 @@ TMDB_PAGE_SIZE = 20  # results per discover page (fixed by TMDB)
 TMDB_MAX_PAGE = 500  # discover refuses pages beyond this
 
 # --- Concurrency ---
-MAX_WORKERS = 8  # parallel requests; well under TMDB's ~50 requests/second limit
+MAX_WORKERS = 8  # parallel requests
+MAX_REQUESTS_PER_SECOND = 40  # client-side throttle, under TMDB's ~50/second limit
 
 # --- Candidate pool (step 1) ---
 POOL_SIZE = 200  # rank the year's N most-voted movies
@@ -36,6 +37,37 @@ ARTICLES = {
     "en": ["the", "a", "an"],
 }
 ACTIVE_ARTICLE_LANGUAGES = ["en"]  # titles come from TMDB in English (LANGUAGE = en-US)
+
+# --- Similar movies (step 3) ---
+# Our own definition, not TMDB's similar/recommendations endpoints. Final score is a
+# weighted sum of feature scores (each 0-1). Weights are normalized, so they don't
+# need to add up to 1. Add a feature in similarity.FEATURES, then give it a weight.
+SIMILARITY_WEIGHTS = {
+    "keywords": 0.45,  # share of the source's keywords the candidate has, rare ones weighted more
+    "genres": 0.25,  # Jaccard overlap of genres
+    "cast": 0.15,  # Jaccard overlap of top-billed actors
+    "director": 0.10,  # same director(s)
+    "year": 0.05,  # release years close together
+}
+SIMILAR_PER_MOVIE = 3
+CANDIDATE_MIN_VOTES = 100  # similar movies must be reasonably known (and have fuller data)
+SEARCH_KEYWORDS = 6  # search with each source's N rarest *shared* keywords
+# A keyword must appear on at least this many movies (with CANDIDATE_MIN_VOTES+) to be
+# searched or scored. Tags found only on the source itself ("undercover mission" on
+# Sound of Freedom) can never be shared, so searching them finds nothing. 2 = the
+# source plus at least one other; a tag on exactly two movies is the strongest link.
+MIN_KEYWORD_MOVIES = 2
+SHORTLIST_SIZE = 12  # candidates per source that get a full (details) comparison
+KEYWORD_HIT_BONUS = 1.0  # pre-score: sharing a rare keyword beats any genre-only match
+TOP_CAST = 5  # billed actors compared
+YEAR_WINDOW = 20  # years apart at which year closeness reaches 0
+# Tags too generic, or not about the film itself, to signal similarity
+IGNORED_KEYWORDS = [
+    "based on novel or book",
+    "duringcreditsstinger",
+    "aftercreditsstinger",
+    "woman director",
+]
 
 # --- Output ---
 TOP_N = 10

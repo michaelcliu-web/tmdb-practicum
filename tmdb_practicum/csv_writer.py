@@ -15,6 +15,7 @@ import csv
 from pathlib import Path
 from typing import Callable, Sequence
 
+from .similarity import FEATURES, SimilarMovie
 from .sorting import SortedRow
 
 TOP_MOVIE_COLUMNS: list[tuple[str, Callable[[SortedRow], object]]] = [
@@ -32,9 +33,43 @@ TOP_MOVIE_COLUMNS: list[tuple[str, Callable[[SortedRow], object]]] = [
 ]
 
 
+def _similar_columns() -> list[tuple[str, Callable[[SimilarMovie], object]]]:
+    """CSV 2 columns. One score column per feature and one "shared" column per feature
+    that has names to list, generated from the FEATURES registry, so a new feature
+    gets its columns automatically. Lists are joined with "|"."""
+    columns: list[tuple[str, Callable[[SimilarMovie], object]]] = [
+        ("source_best_rank", lambda r: r.source_rank),
+        ("source_title", lambda r: r.source.title),
+        ("source_tmdb_id", lambda r: r.source.id),
+        ("similar_rank", lambda r: r.rank),
+        ("similar_title", lambda r: r.movie.title),
+        ("similar_tmdb_id", lambda r: r.movie.id),
+        ("similar_release_date", lambda r: r.movie.release_date),
+        ("similarity", lambda r: round(r.similarity, 4)),
+    ]
+    for name in FEATURES:
+        columns.append((f"{name}_score", lambda r, n=name: round(r.components.get(n, 0.0), 4)))
+    for name, feature in FEATURES.items():
+        if feature.shared:
+            columns.append((f"shared_{name}", lambda r, n=name: "|".join(r.shared.get(n, []))))
+    columns += [
+        ("similar_vote_average", lambda r: r.movie.vote_average),
+        ("similar_vote_count", lambda r: r.movie.vote_count),
+    ]
+    return columns
+
+
+SIMILAR_COLUMNS = _similar_columns()
+
+
 def write_top_movies(rows: Sequence[SortedRow], year: int, output_dir: Path) -> Path:
     """Write CSV 1 and return its path."""
     return write_csv(output_dir / f"top_movies_{year}.csv", TOP_MOVIE_COLUMNS, rows)
+
+
+def write_similar_movies(rows: Sequence[SimilarMovie], year: int, output_dir: Path) -> Path:
+    """Write CSV 2 (3 similar movies per top movie) and return its path."""
+    return write_csv(output_dir / f"similar_movies_{year}.csv", SIMILAR_COLUMNS, rows)
 
 
 def write_csv(path: Path, columns, rows) -> Path:

@@ -17,6 +17,7 @@ import requests
 from dotenv import load_dotenv
 
 from . import config
+from .models import MovieDetails
 
 logger = logging.getLogger(__name__)
 
@@ -41,7 +42,9 @@ class TMDBClient:
         language: str = config.LANGUAGE,
         timeout: float = config.REQUEST_TIMEOUT_SECONDS,
         max_retries: int = config.MAX_RETRIES,
+        max_requests_per_second: float | None = config.MAX_REQUESTS_PER_SECOND,
         sleep: Callable[[float], None] = time.sleep,  # injectable so tests don't actually wait
+        clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self._session = session or requests.Session()  # one session = reused connections
         self._session.headers.update(
@@ -52,8 +55,17 @@ class TMDBClient:
         self._timeout = timeout
         self._max_retries = max_retries
         self._sleep = sleep
+        self._clock = clock
         self._count_lock = threading.Lock()  # requests run in parallel threads
         self.request_count = 0
+        # Throttle: requests start at least this far apart, across all threads
+        self._min_interval = 1 / max_requests_per_second if max_requests_per_second else 0.0
+        self._rate_lock = threading.Lock()
+        self._next_slot = 0.0
+        # Caches, so no movie or count is fetched twice in one run
+        self._cache_lock = threading.Lock()
+        self._details_cache: dict[int, MovieDetails] = {}
+        self._count_cache: dict[tuple, int] = {}
 
     @classmethod
     def from_env(cls, env_file: Path | None = None, **kwargs) -> TMDBClient:
@@ -90,7 +102,68 @@ class TMDBClient:
             },
         )
 
+    def discover_by_features(
+        self,
+        *,
+        with_keywords: str | None = None,  # "1|2|3" = any of these keywords
+        with_genres: str | None = None,  # "18,36" = all of these genres
+        min_votes: int = 0,
+        page: int = 1,
+        sort_by: str = config.POOL_SORT,
+    ) -> dict:
+        """One page of movies from any year matching keywords and/or genres."""
+        params: dict = {
+            "sort_by": sort_by,
+            "vote_count.gte": min_votes,
+            "include_adult": "false",
+            "include_video": "false",
+            "page": page,
+        }
+        if with_keywords:
+            params["with_keywords"] = with_keywords
+        if with_genres:
+            params["with_genres"] = with_genres
+        return self._get("/discover/movie", params)
+
+    def count_movies(self, *, min_votes: int = 0, with_keywords: str | None = None) -> int:
+        """How many movies match (TMDB's total_results), cached.
+
+        With one keyword this is that keyword's document frequency across all of
+        TMDB, which similarity uses to tell rare keywords from generic ones.
+        """
+        key = (min_votes, with_keywords)
+        with self._cache_lock:
+            if key in self._count_cache:
+                return self._count_cache[key]
+        data = self.discover_by_features(with_keywords=with_keywords, min_votes=min_votes)
+        count = int(data.get("total_results") or 0)
+        with self._cache_lock:
+            self._count_cache[key] = count
+        return count
+
+    def get_movie_details(self, movie_id: int) -> MovieDetails:
+        """Details + keywords + credits in one bundled call, trimmed and cached."""
+        with self._cache_lock:
+            if movie_id in self._details_cache:
+                return self._details_cache[movie_id]
+        data = self._get(f"/movie/{movie_id}", {"append_to_response": "keywords,credits"})
+        details = MovieDetails.from_tmdb(data, top_cast=config.TOP_CAST)
+        with self._cache_lock:
+            self._details_cache[movie_id] = details
+        return details
+
     # ----- HTTP plumbing -----
+
+    def _throttle(self) -> None:
+        """Space out request starts so parallel threads stay under the rate limit."""
+        if not self._min_interval:
+            return
+        with self._rate_lock:
+            now = self._clock()
+            wait = self._next_slot - now
+            self._next_slot = max(now, self._next_slot) + self._min_interval
+        if wait > 0:
+            self._sleep(wait)
 
     def _get(self, path: str, params: dict) -> dict:
         """GET with retries for rate limits, server errors and network failures."""
@@ -98,6 +171,7 @@ class TMDBClient:
         params = {"language": self._language, **params}
 
         for attempt in range(self._max_retries + 1):
+            self._throttle()
             with self._count_lock:
                 self.request_count += 1
             try:
